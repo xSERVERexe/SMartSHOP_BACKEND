@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SMartSHOP.Api.Data;
 using SMartSHOP.Api.DTOs;
 using SMartSHOP.Api.Models;
+using SMartSHOP.Api.Services;
 
 namespace SMartSHOP.Api.Controllers;
 
@@ -12,10 +13,12 @@ namespace SMartSHOP.Api.Controllers;
 public class ProductsController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly SearchService _SearchService;
 
-    public ProductsController(AppDbContext context)
+    public ProductsController(AppDbContext context, SearchService SearchService)
     {
         _context = context;
+        _SearchService = SearchService;
     }
 
     [HttpGet]
@@ -36,6 +39,90 @@ public class ProductsController : ControllerBase
         return Ok(products);
     }
 
+    [HttpGet("search")]
+    public async Task<ActionResult<ProductSearchResponseDto>> SearchProducts(
+        [FromQuery] string? q,
+        CancellationToken cancellationToken)
+    {
+        var rawQuery = (q ?? string.Empty).Trim();
+        var allProducts = await _context.Products
+            .Include(p => p.Category)
+            .ToListAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(rawQuery))
+        {
+            return Ok(new ProductSearchResponseDto
+            {
+                OriginalQuery = string.Empty,
+                CorrectedQuery = null,
+                UsedAi = false,
+                Items = allProducts.Select(MapToDto).ToList()
+            });
+        }
+
+        var categoryNames = await _context.Categories
+            .Select(c => c.Name)
+            .ToListAsync(cancellationToken);
+
+        var aiAnalysis = await _SearchService.AnalyzeQueryAsync(
+            rawQuery,
+            categoryNames,
+            cancellationToken);
+
+        var terms = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AddTokens(terms, rawQuery);
+
+        string? correctedQuery = null;
+        string? suggestedCategory = null;
+        decimal? maxPrice = null;
+
+        if (aiAnalysis != null)
+        {
+            if (!string.IsNullOrWhiteSpace(aiAnalysis.CorrectedQuery))
+            {
+                correctedQuery = aiAnalysis.CorrectedQuery.Trim();
+                AddTokens(terms, correctedQuery);
+            }
+
+            foreach (var keyword in aiAnalysis.Keywords)
+            {
+                AddTokens(terms, keyword);
+            }
+
+            if (!string.IsNullOrWhiteSpace(aiAnalysis.SuggestedCategory))
+            {
+                suggestedCategory = aiAnalysis.SuggestedCategory.Trim();
+            }
+
+            if (aiAnalysis.MaxPrice is > 0)
+            {
+                maxPrice = aiAnalysis.MaxPrice;
+            }
+        }
+
+        var scored = allProducts
+            .Select(product => new
+            {
+                Product = product,
+                Score = ScoreProduct(product, rawQuery, correctedQuery, terms, suggestedCategory, maxPrice)
+            })
+            .Where(x => x.Score > 0)
+            .OrderByDescending(x => x.Score)
+            .ThenBy(x => x.Product.Name)
+            .Select(x => MapToDto(x.Product))
+            .ToList();
+
+        return Ok(new ProductSearchResponseDto
+        {
+            OriginalQuery = rawQuery,
+            CorrectedQuery = !string.Equals(correctedQuery, rawQuery, StringComparison.OrdinalIgnoreCase)
+                ? correctedQuery
+                : null,
+            UsedAi = aiAnalysis != null,
+            Items = scored
+        });
+    }
+
     [HttpGet("{id}")]
     public async Task<ActionResult<ProductDto>> GetProduct(int id)
     {
@@ -48,16 +135,7 @@ public class ProductsController : ControllerBase
             return NotFound(new { message = $"Produkt o ID {id} nie istnieje." });
         }
 
-        var dto = new ProductDto
-        {
-            Id = product.Id,
-            Name = product.Name,
-            Description = product.Description,
-            Price = product.Price,
-            CategoryName = product.Category != null ? product.Category.Name : "Brak kategorii"
-        };
-
-        return Ok(dto);
+        return Ok(MapToDto(product));
     }
 
     [Authorize(Roles = "Admin")]
@@ -142,5 +220,85 @@ public class ProductsController : ControllerBase
         await _context.SaveChangesAsync();
 
         return NoContent();
+    }
+
+    private static ProductDto MapToDto(Product p) => new()
+    {
+        Id = p.Id,
+        Name = p.Name,
+        Description = p.Description,
+        Price = p.Price,
+        CategoryName = p.Category != null ? p.Category.Name : "Brak kategorii"
+    };
+
+    private static void AddTokens(HashSet<string> target, string text)
+    {
+        var parts = text.Split(
+            new[] { ' ', ',', '.', ';', ':', '-', '_', '/', '\\', '(', ')', '!', '?' },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var part in parts)
+        {
+            var trimmed = part.Trim();
+            if (trimmed.Length >= 2)
+            {
+                target.Add(trimmed);
+            }
+        }
+    }
+
+    private static int ScoreProduct(
+        Product product,
+        string rawQuery,
+        string? correctedQuery,
+        HashSet<string> terms,
+        string? suggestedCategory,
+        decimal? maxPrice)
+    {
+        if (maxPrice.HasValue && product.Price > maxPrice.Value)
+        {
+            return 0;
+        }
+
+        var name = product.Name ?? string.Empty;
+        var description = product.Description ?? string.Empty;
+        var categoryName = product.Category?.Name ?? string.Empty;
+
+        var score = 0;
+
+        if (name.Contains(rawQuery, StringComparison.OrdinalIgnoreCase))
+        {
+            score += 20;
+        }
+
+        if (!string.IsNullOrWhiteSpace(correctedQuery) &&
+            name.Contains(correctedQuery, StringComparison.OrdinalIgnoreCase))
+        {
+            score += 16;
+        }
+
+        if (!string.IsNullOrWhiteSpace(suggestedCategory) &&
+            categoryName.Contains(suggestedCategory, StringComparison.OrdinalIgnoreCase))
+        {
+            score += 10;
+        }
+
+        foreach (var term in terms)
+        {
+            if (name.Contains(term, StringComparison.OrdinalIgnoreCase))
+            {
+                score += 6;
+            }
+            else if (categoryName.Contains(term, StringComparison.OrdinalIgnoreCase))
+            {
+                score += 4;
+            }
+            else if (description.Contains(term, StringComparison.OrdinalIgnoreCase))
+            {
+                score += 2;
+            }
+        }
+
+        return score;
     }
 }
