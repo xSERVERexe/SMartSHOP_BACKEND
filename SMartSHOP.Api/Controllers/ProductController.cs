@@ -39,6 +39,76 @@ public class ProductsController : ControllerBase
         return Ok(products);
     }
 
+    [HttpGet("paged")]
+    public async Task<ActionResult<PagedResultDto<ProductDto>>> GetPagedProducts(
+        [FromQuery] int limit = 20,
+        [FromQuery] int offset = 0,
+        [FromQuery] string? q = null,
+        [FromQuery] string? category = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (limit < 1)
+        {
+            return BadRequest(new { message = "Parametr 'limit' musi być większy lub równy 1." });
+        }
+
+        if (offset < 0)
+        {
+            return BadRequest(new { message = "Parametr 'offset' musi być większy lub równy 0." });
+        }
+
+        var normalizedLimit = Math.Min(limit, 100);
+
+        var query = _context.Products
+            .Include(p => p.Category)
+            .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(category) &&
+            !string.Equals(category.Trim(), "ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            var trimmedCategory = category.Trim();
+            query = query.Where(p =>
+                p.Category != null &&
+                EF.Functions.ILike(p.Category.Name, trimmedCategory));
+        }
+
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var trimmedQ = q.Trim();
+            query = query.Where(p =>
+                EF.Functions.ILike(p.Name, $"%{trimmedQ}%") ||
+                EF.Functions.ILike(p.Description, $"%{trimmedQ}%") ||
+                (p.Category != null && EF.Functions.ILike(p.Category.Name, $"%{trimmedQ}%")));
+        }
+
+        var orderedQuery = query
+            .OrderBy(p => p.Id)
+            .Select(p => new ProductDto
+            {
+                Id = p.Id,
+                Name = p.Name,
+                Description = p.Description,
+                Price = p.Price,
+                CategoryName = p.Category != null ? p.Category.Name : "Brak kategorii"
+            });
+
+        var total = await orderedQuery.CountAsync(cancellationToken);
+
+        var items = await orderedQuery
+            .Skip(offset)
+            .Take(normalizedLimit)
+            .ToListAsync(cancellationToken);
+
+        return Ok(new PagedResultDto<ProductDto>
+        {
+            Total = total,
+            Count = items.Count,
+            Offset = offset,
+            Limit = normalizedLimit,
+            Items = items
+        });
+    }
+
     [HttpGet("search")]
     public async Task<ActionResult<ProductSearchResponseDto>> SearchProducts(
         [FromQuery] string? q,
