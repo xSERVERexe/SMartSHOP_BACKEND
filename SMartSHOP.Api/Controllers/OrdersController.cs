@@ -172,6 +172,27 @@ public class OrdersController : ControllerBase
 
             foreach (var (productId, quantity) in groupedQuantities)
             {
+                if (quantity <= 0)
+                {
+                    await transaction.RollbackAsync();
+                    return BadRequest(new { message = $"Nieprawidłowa ilość dla produktu #{productId}." });
+                }
+
+                var affectedRows = await _context.Database.ExecuteSqlInterpolatedAsync($@"
+                    UPDATE ""Products""
+                    SET ""StockQuantity"" = ""StockQuantity"" - {quantity}
+                    WHERE ""Id"" = {productId} AND ""StockQuantity"" >= {quantity}");
+
+                if (affectedRows == 0)
+                {
+                    await transaction.RollbackAsync();
+                    var productName = productsFromDb[productId].Name;
+                    return Conflict(new
+                    {
+                        message = $"Brak wystarczającego stanu magazynowego dla produktu: {productName}."
+                    });
+                }
+
                 var product = productsFromDb[productId];
                 totalAmount += product.Price * quantity;
 

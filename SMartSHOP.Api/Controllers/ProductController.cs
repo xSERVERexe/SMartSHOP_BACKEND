@@ -32,6 +32,7 @@ public class ProductsController : ControllerBase
                 Name = p.Name,
                 Description = p.Description,
                 Price = p.Price,
+                StockQuantity = p.StockQuantity,
                 CategoryName = p.Category != null ? p.Category.Name : "Brak kategorii"
             })
             .ToListAsync();
@@ -89,6 +90,7 @@ public class ProductsController : ControllerBase
                 Name = p.Name,
                 Description = p.Description,
                 Price = p.Price,
+                StockQuantity = p.StockQuantity,
                 CategoryName = p.Category != null ? p.Category.Name : "Brak kategorii"
             });
 
@@ -223,6 +225,7 @@ public class ProductsController : ControllerBase
             Name = dto.Name,
             Description = dto.Description,
             Price = dto.Price,
+            StockQuantity = dto.StockQuantity,
             CategoryId = dto.CategoryId
         };
 
@@ -235,6 +238,7 @@ public class ProductsController : ControllerBase
             Name = product.Name,
             Description = product.Description,
             Price = product.Price,
+            StockQuantity = product.StockQuantity,
             CategoryName = category.Name
         };
 
@@ -260,6 +264,7 @@ public class ProductsController : ControllerBase
         product.Name = dto.Name;
         product.Description = dto.Description;
         product.Price = dto.Price;
+        product.StockQuantity = dto.StockQuantity;
         product.CategoryId = dto.CategoryId;
 
         await _context.SaveChangesAsync();
@@ -270,6 +275,7 @@ public class ProductsController : ControllerBase
             Name = product.Name,
             Description = product.Description,
             Price = product.Price,
+            StockQuantity = product.StockQuantity,
             CategoryName = category.Name
         };
 
@@ -298,6 +304,7 @@ public class ProductsController : ControllerBase
         Name = p.Name,
         Description = p.Description,
         Price = p.Price,
+        StockQuantity = p.StockQuantity,
         CategoryName = p.Category != null ? p.Category.Name : "Brak kategorii"
     };
 
