@@ -31,29 +31,52 @@ public class SearchService
         IEnumerable<string> availableCategories,
         CancellationToken cancellationToken = default)
     {
+        var normalizedInput = query.Trim();
+        if (string.IsNullOrWhiteSpace(normalizedInput))
+        {
+            return null;
+        }
+
+        var categoryList = availableCategories
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         var baseUrl = _configuration["Ollama:BaseUrl"] ?? "http://localhost:11434";
-        var model = _configuration["Ollama:Model"] ?? "gemma2:2b";
+        var model = _configuration["Ollama:Model"] ?? "qwen2.5:3b";
         var timeoutSeconds = int.TryParse(_configuration["Ollama:TimeoutSeconds"], out var sec) ? sec : 8;
+        var keepAlive = _configuration["Ollama:KeepAlive"] ?? "30m";
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-        var categoriesText = string.Join(", ", availableCategories);
+        var categoriesText = string.Join(", ", categoryList);
         var prompt =
-            $"Jesteś asystentem wyszukiwarki sklepu elektronicznego. Użytkownik wpisał: \"{query}\". " +
-            $"Dostępne kategorie w sklepie: [{categoriesText}]. " +
-            "Popraw literówki, rozwiń potoczne nazwy (np. 'lapek' -> 'laptop', 'sluchwaki' -> 'słuchawki', 'fon'/'smarfon' -> 'smartfon') " +
-            "i zwróć WYŁĄCZNIE poprawny obiekt JSON o polach: " +
-            "{\"correctedQuery\": string, \"keywords\": string[], \"suggestedCategory\": string|null, \"maxPrice\": number|null}. " +
-            "W keywords podaj 2-5 krótkich polskich słów kluczowych w mianowniku lub rdzeniach słów, bez zbędnych znaków. " +
-            "Jeśli żądanie nie dotyczy żadnej z dostępnych kategorii, ustaw suggestedCategory na null.";
+            $"Popraw literówki w zapytaniu do sklepu: \"{normalizedInput}\". " +
+            $"Dostępne kategorie: [{categoriesText}]. " +
+            "Zasady:\n" +
+            "1. correctedQuery to TYLKO poprawione zapytanie użytkownika (nigdy nie zamieniaj marki ani modelu na nazwę kategorii).\n" +
+            "2. Jeśli użytkownik podał markę lub model, ustaw suggestedCategory na null i nie dodawaj ogólnych słów typu 'smartfon', 'telefon', 'laptop' do keywords.\n" +
+            "3. keywords to maksymalnie 2-3 konkretne słowa z poprawionego zapytania.\n" +
+            "Przykłady:\n" +
+            "- \"smasung\" -> {\"correctedQuery\":\"Samsung\",\"keywords\":[\"Samsung\"],\"suggestedCategory\":null,\"maxPrice\":null}\n" +
+            "- \"MakBook\" -> {\"correctedQuery\":\"MacBook\",\"keywords\":[\"MacBook\"],\"suggestedCategory\":null,\"maxPrice\":null}\n" +
+            "- \"lapek do 4000\" -> {\"correctedQuery\":\"laptop\",\"keywords\":[\"laptop\"],\"suggestedCategory\":\"Laptopy\",\"maxPrice\":4000}\n" +
+            "Zwróć WYŁĄCZNIE poprawny JSON.";
 
         var requestBody = new OllamaGenerateRequest
         {
             Model = model,
             Prompt = prompt,
             Stream = false,
-            Format = "json"
+            Format = "json",
+            KeepAlive = keepAlive,
+            Options = new OllamaOptions
+            {
+                Temperature = 0,
+                NumPredict = 96,
+                NumCtx = 1024
+            }
         };
 
         try
@@ -79,6 +102,28 @@ public class SearchService
                 ollamaResponse.Response,
                 JsonOptions);
 
+            if (analysis is null)
+            {
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(analysis.CorrectedQuery))
+            {
+                analysis.CorrectedQuery = normalizedInput;
+            }
+
+            if (!string.IsNullOrWhiteSpace(analysis.SuggestedCategory) &&
+                !categoryList.Contains(analysis.SuggestedCategory, StringComparer.OrdinalIgnoreCase))
+            {
+                analysis.SuggestedCategory = null;
+            }
+
+            _logger.LogDebug(
+                "Ollama search: raw={Raw}, corrected={Corrected}, category={Category}",
+                normalizedInput,
+                analysis.CorrectedQuery,
+                analysis.SuggestedCategory);
+
             return analysis;
         }
         catch (Exception ex)
@@ -101,6 +146,24 @@ public class SearchService
 
         [JsonPropertyName("format")]
         public string Format { get; set; } = "json";
+
+        [JsonPropertyName("keep_alive")]
+        public string? KeepAlive { get; set; }
+
+        [JsonPropertyName("options")]
+        public OllamaOptions? Options { get; set; }
+    }
+
+    private sealed class OllamaOptions
+    {
+        [JsonPropertyName("temperature")]
+        public float Temperature { get; set; }
+
+        [JsonPropertyName("num_predict")]
+        public int NumPredict { get; set; }
+
+        [JsonPropertyName("num_ctx")]
+        public int NumCtx { get; set; }
     }
 
     private sealed class OllamaGenerateResponse
