@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SMartSHOP.Api.Data.Seed;
 using SMartSHOP.Api.Models;
@@ -6,7 +7,7 @@ namespace SMartSHOP.Api.Data;
 
 public static class DbSeeder
 {
-    public static async Task SeedAsync(AppDbContext db)
+    public static async Task SeedAsync(AppDbContext db, IConfiguration? configuration = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync();
 
@@ -44,6 +45,7 @@ public static class DbSeeder
                 Name = p.Name,
                 Description = p.Description,
                 Price = p.Price,
+                StockQuantity = 10,
                 CategoryId = byName[p.Category].Id
             })
             .ToList();
@@ -54,6 +56,39 @@ public static class DbSeeder
             await db.SaveChangesAsync();
         }
 
+        var hasher = new PasswordHasher<User>();
+
+        var adminEmail = (configuration?["AdminUser:Email"] ?? "admin@smartshop.local").Trim().ToLowerInvariant();
+        var adminPassword = configuration?["AdminUser:Password"] ?? "Admin123!";
+
+        if (!await db.Users.AnyAsync(u => u.Email.ToLower() == adminEmail))
+        {
+            var admin = new User
+            {
+                Email = adminEmail,
+                Role = "Admin",
+                CreatedAt = DateTime.UtcNow
+            };
+            admin.PasswordHash = hasher.HashPassword(admin, adminPassword);
+            db.Users.Add(admin);
+        }
+
+        var customerEmail = (configuration?["SeedUser:Email"] ?? "customer@smartshop.local").Trim().ToLowerInvariant();
+        var customerPassword = configuration?["SeedUser:Password"] ?? "Customer123!";
+
+        if (!await db.Users.AnyAsync(u => u.Email.ToLower() == customerEmail))
+        {
+            var customer = new User
+            {
+                Email = customerEmail,
+                Role = "Customer",
+                CreatedAt = DateTime.UtcNow
+            };
+            customer.PasswordHash = hasher.HashPassword(customer, customerPassword);
+            db.Users.Add(customer);
+        }
+
+        await db.SaveChangesAsync();
         await transaction.CommitAsync();
     }
 }
